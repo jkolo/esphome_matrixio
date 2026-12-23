@@ -3,11 +3,14 @@
 #include <atomic>
 #include <vector>
 
+#include <esp_timer.h>
+
 #include "esphome/core/component.h"
 #include "esphome/core/log.h"
 #include "esphome/components/speaker/speaker.h"
 
 #include "../matrixio.h"
+#include "../speech_level.h"
 #include "../wishbone.h"
 
 namespace esphome {
@@ -59,6 +62,11 @@ class Speaker : public speaker::Speaker, public matrixio::WishboneDevice, public
   void set_idle_timeout(uint32_t timeout_ms);
   uint32_t get_idle_timeout() const { return this->idle_timeout_ms_; }
 
+  /// Loudness (0..1) of the audio that is being heard right now, for animations. Call it from the main loop.
+  float get_playback_level() { return this->playback_level_.poll(esp_timer_get_time()); }
+  /// Number of chunks (1 kB each) between play() and the FPGA. Must be set before setup().
+  void set_buffer_count(uint8_t count) { this->buffer_count_ = count; }
+
   bool set_pcm_sampling_frequency(uint32_t sampling_frequency);
   uint32_t read_pcm_sampling_frequency();
 
@@ -87,6 +95,8 @@ class Speaker : public speaker::Speaker, public matrixio::WishboneDevice, public
   std::atomic<bool> paused_{false};
   std::atomic<bool> player_active_{false};
   std::atomic<uint16_t> fifo_fill_{0};
+  PlaybackLevel playback_level_;
+  uint8_t buffer_count_{32};
 
   // Diagnostics of one playback, logged when the speaker stops (see watch_())
   std::atomic<uint32_t> diag_frames_{0};         // frames accepted by play()

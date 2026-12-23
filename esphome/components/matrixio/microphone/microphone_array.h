@@ -14,6 +14,7 @@
 #include "../matrixio.h"
 #include "../wishbone.h"
 #include "../light/everloop.h"
+#include "../speech_level.h"
 #include "direction_estimator.h"
 
 #include <atomic>
@@ -44,6 +45,9 @@ public:
   // Microphone of the mono stream (0 = centre, 1..7 = ring), may be changed at runtime
   void set_channel(uint8_t channel) { this->channel_ = channel < MICROPHONE_CHANNELS ? channel : 0; }
   uint8_t get_channel() const { return this->channel_; }
+
+  // Loudness of what the microphone hears as 0..1, new every 32 ms, for animations that follow the speech
+  float get_speech_level() const { return this->speech_level_.get(); }
 
   // --- Direction of arrival (optional, reads all 8 channels) ---
   void enable_direction(bool always_on) {
@@ -117,6 +121,7 @@ private:
   void hand_over_frame_(bool background);
   void beamform_();
   void apply_gain_();
+  void publish_mono_();
   void handle_result_(const DirectionResult &result);
   float led_position_(float angle_deg) const;
   int beam_led_() const;
@@ -132,6 +137,7 @@ private:
   HighFrequencyLoopRequester high_freq_;
   bool irq_attached_{false};
   uint8_t channel_{0};
+  SpeechLevel speech_level_;
 
   // Direction of arrival
   bool direction_enabled_{false};

@@ -197,6 +197,12 @@ void Microphone::read_() {
   // The buffer is allocated once: with the media player the heap gets tight and a failing allocation here aborts.
   this->mono_.resize(NUMBER_OF_SAMPLES * sizeof(int16_t));
   this->wb_read_at(this->channel_ * NUMBER_OF_SAMPLES, this->mono_.data(), this->mono_.size());
+  this->publish_mono_();
+}
+
+void Microphone::publish_mono_() {
+  this->speech_level_.update(reinterpret_cast<const int16_t *>(this->mono_.data()),
+                             this->mono_.size() / sizeof(int16_t));
   this->apply_gain_();
   this->publish_audio_(this->mono_, this->audio_stream_info_);
 }
@@ -234,10 +240,7 @@ void Microphone::read_all_channels_() {
   }
 
   if (estimate) this->hand_over_frame_(background);
-  if (this->has_data_callbacks_()) {
-    this->apply_gain_();
-    this->publish_audio_(this->mono_, this->audio_stream_info_);
-  }
+  if (this->has_data_callbacks_()) this->publish_mono_();
 }
 
 void Microphone::apply_gain_() {

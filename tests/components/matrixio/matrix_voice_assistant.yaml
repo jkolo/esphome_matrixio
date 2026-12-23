@@ -44,6 +44,8 @@ speaker:
     audio_out: headphone
     # 0..100, in percent, default: 80
     volume: 90
+    # 16 ms and 1 kB each, default: 32
+    buffer_count: 16
 
 wifi:
   ssid: SSID

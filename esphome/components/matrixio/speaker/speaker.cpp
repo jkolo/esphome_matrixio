@@ -11,7 +11,7 @@
 namespace esphome {
 namespace matrixio {
 
-static const size_t BUFFER_COUNT = 32;
+static const size_t EVENT_COUNT = 32;
 // Must be above the priority of the ESPHome main loop task (1), otherwise the FIFO runs dry.
 static const UBaseType_t PLAYER_TASK_PRIORITY = 2;
 // Time the player task waits for the first audio after it was started (TTS engines need a moment to produce it).
@@ -26,8 +26,13 @@ static const uint32_t FIFO_MARGIN_WORDS = 64;
 
 void Speaker::setup() {
   ESP_LOGCONFIG(TAG, "Setting up MatrixIO Speaker...");
-  this->buffer_queue_ = xQueueCreate(BUFFER_COUNT, sizeof(DataEvent));
-  this->event_queue_ = xQueueCreate(BUFFER_COUNT, sizeof(TaskEvent));
+  this->buffer_queue_ = xQueueCreate(this->buffer_count_, sizeof(DataEvent));
+  this->event_queue_ = xQueueCreate(EVENT_COUNT, sizeof(TaskEvent));
+  if (this->buffer_queue_ == nullptr || this->event_queue_ == nullptr) {
+    ESP_LOGE(TAG, "Not enough memory for the audio queue");
+    this->mark_failed();
+    return;
+  }
   // The player task lives forever and is woken up by start_(). Creating it for every playback failed silently when
   // the heap was nearly used up (media player pipeline), the queue then never drained.
   if (xTaskCreate(Speaker::player_task, "speaker_task", 4096, (void *) this, PLAYER_TASK_PRIORITY,
@@ -220,12 +225,17 @@ void Speaker::player_task(void *params) {
         dry_ms = 0;
       }
 
+      const int16_t *samples = reinterpret_cast<const int16_t *>(data_event.data);
+      int peak = 0;
+      for (size_t i = 0; i < data_event.len / sizeof(int16_t); i++)
+        peak = std::max(peak, std::abs(static_cast<int>(samples[i])));
       this_speaker->wb_write(data_event.data, data_event.len);
 
       // Tell the audio pipeline how much was played, accounting for the audio still queued in the FPGA.
       uint32_t frames = data_event.len / (2 * sizeof(int16_t));
       uint32_t queued_us = (uint64_t) fill * 1000000ULL / (2ULL * rate);
       this_speaker->audio_output_callback_.call(frames, esp_timer_get_time() + queued_us);
+      this_speaker->playback_level_.push(esp_timer_get_time() + queued_us, playback_level(peak));
     }
 
     if (this_speaker->stop_requested_) {

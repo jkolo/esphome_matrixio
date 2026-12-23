@@ -12,6 +12,7 @@ matrix_speaker = matrixio_ns.class_("Speaker", speaker.Speaker, wb_device, cg.Co
 
 CONF_AUDIO_OUT = "audio_out"
 CONF_VOLUME = "volume"
+CONF_BUFFER_COUNT = "buffer_count"
 CONF_IDLE_TIMEOUT = "idle_timeout"
 
 # sample rates supported by the FPGA, see PCM_SAMPLING_FREQUENCIES in matrixio.h
@@ -26,6 +27,8 @@ CONFIG_SCHEMA = speaker.SPEAKER_SCHEMA.extend(
         cv.GenerateID(): cv.declare_id(matrix_speaker),
         cv.Optional(CONF_AUDIO_OUT, default="headphone"): cv.enum(OUTPUTS, upper=False),
         cv.Optional(CONF_VOLUME, default=80): cv.All(int, cv.Range(min=1, max=100)),
+        # Chunks (1 kB of RAM = 16 ms at 16 kHz each) queued for the FPGA, less saves memory, more survives longer stalls
+        cv.Optional(CONF_BUFFER_COUNT, default=32): cv.int_range(min=4, max=64),
         # Playback stops after this long without new audio.
         cv.Optional(CONF_IDLE_TIMEOUT, default="500ms"): cv.All(
             cv.positive_time_period_milliseconds,
@@ -63,6 +66,7 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     cg.add(var.set_output(config[CONF_AUDIO_OUT]))
     cg.add(var.set_initial_volume(config[CONF_VOLUME]))
+    cg.add(var.set_buffer_count(config[CONF_BUFFER_COUNT]))
     cg.add(var.set_idle_timeout(config[CONF_IDLE_TIMEOUT].total_milliseconds))
     await cg.register_component(var, config)
     await register_wb_device(var, config)
