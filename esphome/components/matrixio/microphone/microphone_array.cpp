@@ -78,6 +78,7 @@ void Microphone::setup() {
 
 void Microphone::dump_config(){
   esph_log_config(TAG, "Matrixio Microphones:");
+  esph_log_config(TAG, "  Channel: %u", this->channel_);
   if (this->direction_enabled_) {
     esph_log_config(TAG, "  Direction of arrival: %s", this->always_on_ ? "always on" : "while the microphone runs");
     esph_log_config(TAG, "    detect: confidence >= %.2f, level >= %.1f dB over background, %u frames",
@@ -188,10 +189,10 @@ void Microphone::read_() {
     return;
   }
   // The FPGA raises the IRQ every NUMBER_OF_SAMPLES (512) samples per channel (31.25 Hz at 16 kHz) and
-  // stores the channels one after another, so the first 512 * 2 bytes are the complete mono stream.
+  // stores the channels one after another, so 512 * 2 bytes are the complete stream of one microphone.
   // The buffer is allocated once: with the media player the heap gets tight and a failing allocation here aborts.
   this->mono_.resize(NUMBER_OF_SAMPLES * sizeof(int16_t));
-  this->wb_read(this->mono_.data(), this->mono_.size());
+  this->wb_read_at(this->channel_ * NUMBER_OF_SAMPLES, this->mono_.data(), this->mono_.size());
   this->apply_gain_();
   this->publish_audio_(this->mono_, this->audio_stream_info_);
 }
@@ -204,13 +205,12 @@ void Microphone::read_all_channels_() {
   }
   this->read_us_ = static_cast<uint32_t>(esp_timer_get_time() - t0);
 
-  // Channel 0 (the centre microphone) stays the mono stream for consumers
   if (this->has_data_callbacks_()) {
     this->mono_.resize(NUMBER_OF_SAMPLES * sizeof(int16_t));
     if (this->beamforming_) {
       this->beamform_();
     } else {
-      memcpy(this->mono_.data(), this->raw_.data(), this->mono_.size());
+      memcpy(this->mono_.data(), this->raw_.data() + this->channel_ * this->mono_.size(), this->mono_.size());
     }
     this->apply_gain_();
     this->publish_audio_(this->mono_, this->audio_stream_info_);

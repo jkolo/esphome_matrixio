@@ -41,6 +41,10 @@ public:
   void stop() override;
   void loop() override;
 
+  // Microphone of the mono stream (0 = centre, 1..7 = ring), may be changed at runtime
+  void set_channel(uint8_t channel) { this->channel_ = channel < MICROPHONE_CHANNELS ? channel : 0; }
+  uint8_t get_channel() const { return this->channel_; }
+
   // --- Direction of arrival (optional, reads all 8 channels) ---
   void enable_direction(bool always_on) {
     this->direction_enabled_ = true;
@@ -113,12 +117,13 @@ private:
   uint16_t pdm_decimation_;
   HighFrequencyLoopRequester high_freq_;
   bool irq_attached_{false};
+  uint8_t channel_{0};
 
   // Direction of arrival
   bool direction_enabled_{false};
   bool always_on_{false};
   DirectionEstimator direction_;
-  std::vector<uint8_t> mono_;     // channel 0 for the consumers, reused every frame
+  std::vector<uint8_t> mono_;     // one microphone for the consumers, reused every frame
   std::vector<uint8_t> raw_;      // frame as read from the FPGA (main loop)
   std::vector<uint8_t> dsp_buf_;  // frame being processed by the DSP task
   TaskHandle_t dsp_task_{nullptr};

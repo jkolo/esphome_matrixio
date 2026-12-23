@@ -17,6 +17,7 @@ CODEOWNERS = ["@gnumpi"]
 
 mics = matrixio_ns.class_("Microphone", microphone.Microphone, wb_device, cg.Component)
 
+CONF_CHANNEL = "channel"
 CONF_DIRECTION = "direction"
 CONF_ALWAYS_ON = "always_on"
 CONF_DETECT_CONFIDENCE = "detect_confidence"
@@ -89,6 +90,8 @@ DIRECTION_SCHEMA = cv.Schema(
 CONFIG_SCHEMA = microphone.MICROPHONE_SCHEMA.extend(
     {
         cv.GenerateID(): cv.declare_id(mics),
+        # Microphone of the mono stream: 0 is in the centre, 1..7 are on the ring
+        cv.Optional(CONF_CHANNEL, default=0): cv.int_range(min=0, max=7),
         cv.Optional(CONF_DIRECTION): DIRECTION_SCHEMA,
     }
 ).extend(wb_device_schema())
@@ -116,6 +119,7 @@ async def to_code(config):
     await register_wb_device(var, config)
     await microphone.register_microphone(var, config)
 
+    cg.add(var.set_channel(config[CONF_CHANNEL]))
     if CONF_DIRECTION in config:
         direction = config[CONF_DIRECTION]
         cg.add(var.enable_direction(direction[CONF_ALWAYS_ON]))
