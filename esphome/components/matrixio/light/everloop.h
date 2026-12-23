@@ -47,18 +47,11 @@ public:
         this->wb_write(rgbw, this->buffer_size_);
     }
 
-    void clear_effect_data() override {
-        for (int i = 0; i < this->size(); i++)
-            this->effect_data_[i] = 0;
-    }
-
-protected:
-    light::ESPColorView get_view_internal(int32_t index) const override;
+    void clear_effect_data() override { this->internal_accessor_.clear_effect_data(this->size()); }
 
 private:
     size_t buffer_size_{};
-    uint8_t *effect_data_{nullptr};
-    uint8_t *buf_{nullptr};
+    light::CorrectedBufferColorAccessor internal_accessor_{nullptr, nullptr, {0, 1, 2, 3}, &this->correction_};
     uint8_t *overlay_{nullptr};
     uint8_t *out_{nullptr};
 

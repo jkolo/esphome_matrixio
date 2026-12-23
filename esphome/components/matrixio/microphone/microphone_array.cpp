@@ -137,7 +137,7 @@ void Microphone::stop() {
 void Microphone::set_sampling_rate(uint32_t sampling_rate){
   for (int i = 0;; i++) {
     if (MIC_SAMPLING_FREQUENCIES[i][0] == 0){
-      ESP_LOGE(TAG, "Unsupported sampling rate : %u", sampling_rate );
+      ESP_LOGE(TAG, "Unsupported sampling rate : %u", (unsigned) sampling_rate );
       this->mark_failed();
       return;
     }
@@ -155,7 +155,7 @@ void Microphone::write_fir_coeffs(){
   const FIRCoeff* coeff_list = FIR_default;
   for (int i = 0;; i++) {
     if (coeff_list[i].rate_ == 0) {
-      ESP_LOGE(TAG, "Unsupported sampling frequency for setting FIR coeffs: %u", this->sampling_rate_);
+      ESP_LOGE(TAG, "Unsupported sampling frequency for setting FIR coeffs: %u", (unsigned) this->sampling_rate_);
       this->mark_failed();
       return;
     }
@@ -193,7 +193,7 @@ void Microphone::read_() {
   this->mono_.resize(NUMBER_OF_SAMPLES * sizeof(int16_t));
   this->wb_read(this->mono_.data(), this->mono_.size());
   this->apply_gain_();
-  this->data_callbacks_.call(this->mono_);
+  this->publish_audio_(this->mono_, this->audio_stream_info_);
 }
 
 void Microphone::read_all_channels_() {
@@ -205,7 +205,7 @@ void Microphone::read_all_channels_() {
   this->read_us_ = static_cast<uint32_t>(esp_timer_get_time() - t0);
 
   // Channel 0 (the centre microphone) stays the mono stream for consumers
-  if (this->data_callbacks_.size() > 0) {
+  if (this->has_data_callbacks_()) {
     this->mono_.resize(NUMBER_OF_SAMPLES * sizeof(int16_t));
     if (this->beamforming_) {
       this->beamform_();
@@ -213,7 +213,7 @@ void Microphone::read_all_channels_() {
       memcpy(this->mono_.data(), this->raw_.data(), this->mono_.size());
     }
     this->apply_gain_();
-    this->data_callbacks_.call(this->mono_);
+    this->publish_audio_(this->mono_, this->audio_stream_info_);
   }
 
   this->hand_over_frame_();
@@ -461,7 +461,7 @@ void Microphone::loop() {
       this->start_();
       break;
     case microphone::STATE_RUNNING:
-      if (this->data_callbacks_.size() > 0 || this->direction_enabled_) {
+      if (this->has_data_callbacks_() || this->direction_enabled_) {
         this->read_();
       }
       break;

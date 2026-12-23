@@ -154,7 +154,7 @@ void Speaker::loop() {
     case speaker::STATE_STOPPING:
       this->watch_();
       break;
-    case speaker::STATE_STOPPED:
+    default:
       break;
   }
 }
