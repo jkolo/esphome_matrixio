@@ -25,6 +25,8 @@ static const size_t READ_CHUNK_BYTES = 2048;
 
 // A direction found this long before the beam is switched on is still used (the wake word comes first)
 static const uint32_t BEAM_LOOKBACK_MS = 3000;
+// Frames between two looks at the background level while the direction is not needed (about 1 s)
+static const uint32_t BACKGROUND_INTERVAL_FRAMES = 31;
 // Sensors are updated at most this often, and only when the direction moved by at least this much
 static const uint32_t PUBLISH_INTERVAL_MS = 250;
 static const float PUBLISH_MIN_CHANGE_DEG = 5.0f;
@@ -64,11 +66,10 @@ void Microphone::setup() {
   gpio_install_isr_service(0);
 
   if (this->direction_enabled_) {
-    this->raw_.resize(MICROPHONE_BUFFER_SIZE * sizeof(int16_t));
     this->dsp_buf_.resize(MICROPHONE_BUFFER_SIZE * sizeof(int16_t));
     this->direction_.setup(MIC_POSITIONS, 16000.0f);
     // Below the speaker task (priority 2), so playback never waits for the direction estimate
-    xTaskCreate(Microphone::direction_task_, "mic_doa", 6144, this, 1, &this->dsp_task_);
+    xTaskCreate(Microphone::direction_task_, "mic_doa", 4096, this, 1, &this->dsp_task_);
     if (this->always_on_) {
       xQueueReset(irq_queue);
       this->attach_irq_();
@@ -84,6 +85,9 @@ void Microphone::dump_config(){
     esph_log_config(TAG, "    detect: confidence >= %.2f, level >= %.1f dB over background, %u frames",
                     this->direction_.valid_threshold, 10.0f * std::log10(this->direction_.min_band_over_floor),
                     this->min_valid_frames_);
+    if (this->disabled_channels_ != 0) {
+      esph_log_config(TAG, "    disabled channels: 0x%02X", this->disabled_channels_);
+    }
     if (this->beam_light_ != nullptr) {
       esph_log_config(TAG, "    beam: confidence >= %.2f, level >= %.1f dB (LED offset %.1f, %s)", this->beam_confidence_,
                       this->beam_level_db_, this->led_offset_, this->led_reverse_ ? "clockwise" : "counter-clockwise");
@@ -197,26 +201,43 @@ void Microphone::read_() {
   this->publish_audio_(this->mono_, this->audio_stream_info_);
 }
 
-void Microphone::read_all_channels_() {
+void Microphone::read_frame_(uint8_t *frame) {
   const int64_t t0 = esp_timer_get_time();
   const size_t total = MICROPHONE_BUFFER_SIZE * sizeof(int16_t);
   for (size_t offset = 0; offset < total; offset += READ_CHUNK_BYTES) {
-    this->wb_read_at(offset / sizeof(uint16_t), this->raw_.data() + offset, READ_CHUNK_BYTES);
+    this->wb_read_at(offset / sizeof(uint16_t), frame + offset, READ_CHUNK_BYTES);
   }
   this->read_us_ = static_cast<uint32_t>(esp_timer_get_time() - t0);
+}
 
+// All microphones are only read for a consumer of them: the direction estimate or the beamformer
+void Microphone::read_all_channels_() {
+  const bool background = !this->direction_active_;
+  this->frames_since_dsp_++;
+  bool estimate = !background || this->frames_since_dsp_ >= BACKGROUND_INTERVAL_FRAMES;
+  if (estimate && this->dsp_busy_.load()) {
+    this->skipped_frames_++;
+    estimate = false;
+  }
+
+  this->mono_.resize(NUMBER_OF_SAMPLES * sizeof(int16_t));
+  if (this->beamforming_) {
+    this->raw_.resize(MICROPHONE_BUFFER_SIZE * sizeof(int16_t));
+    this->read_frame_(this->raw_.data());
+    if (estimate) memcpy(this->dsp_buf_.data(), this->raw_.data(), this->raw_.size());
+    this->beamform_();
+  } else if (estimate) {
+    this->read_frame_(this->dsp_buf_.data());
+    memcpy(this->mono_.data(), this->dsp_buf_.data() + this->channel_ * this->mono_.size(), this->mono_.size());
+  } else if (this->has_data_callbacks_()) {
+    this->wb_read_at(this->channel_ * NUMBER_OF_SAMPLES, this->mono_.data(), this->mono_.size());
+  }
+
+  if (estimate) this->hand_over_frame_(background);
   if (this->has_data_callbacks_()) {
-    this->mono_.resize(NUMBER_OF_SAMPLES * sizeof(int16_t));
-    if (this->beamforming_) {
-      this->beamform_();
-    } else {
-      memcpy(this->mono_.data(), this->raw_.data() + this->channel_ * this->mono_.size(), this->mono_.size());
-    }
     this->apply_gain_();
     this->publish_audio_(this->mono_, this->audio_stream_info_);
   }
-
-  this->hand_over_frame_();
 }
 
 void Microphone::apply_gain_() {
@@ -230,7 +251,7 @@ void Microphone::apply_gain_() {
 }
 
 // Delay-and-sum beamformer. A source in direction u reaches microphone c earlier by tau_c = r_c . u / c, so
-// every microphone is delayed by tau_c to line the signals up, then the eight are averaged: the wanted speech adds
+// every microphone is delayed by tau_c to line the signals up, then they are averaged: the wanted speech adds
 // up coherently, the uncorrelated noise of the microphones does not (up to +9 dB signal to noise ratio).
 // Without a known direction all delays are 0 (plain sum). The delays move linearly from the previous to the new
 // value within a frame, so a changing direction causes no click. The output lags by BF_CENTER samples so that
@@ -252,7 +273,10 @@ void Microphone::beamform_() {
   }
 
   int32_t acc[NUMBER_OF_SAMPLES] = {};
+  int active_count = 0;
   for (int c = 0; c < 8; c++) {
+    if ((this->disabled_channels_ & (1 << c)) != 0) continue;
+    active_count++;
     const int16_t *frame = raw + c * n;
     const int16_t *hist = this->history_[c];
     const float step = (target[c] - this->delay_[c]) / n;
@@ -272,17 +296,15 @@ void Microphone::beamform_() {
     this->delay_[c] = target[c];
     memcpy(this->history_[c], frame + n - BF_HISTORY, sizeof(this->history_[c]));
   }
-  for (int i = 0; i < n; i++) out[i] = static_cast<int16_t>(acc[i] / 8);
+  for (int i = 0; i < n; i++) out[i] = static_cast<int16_t>(acc[i] / active_count);
 }
 
 // The estimate takes up to ~9 ms, which is too long for the main loop, so it runs in its own task.
-// If it is still busy with the previous frame, this one is skipped.
-void Microphone::hand_over_frame_() {
-  if (this->dsp_busy_.load()) {
-    this->skipped_frames_++;
-    return;
-  }
-  memcpy(this->dsp_buf_.data(), this->raw_.data(), this->raw_.size());
+// If it is still busy with the previous frame, this one is skipped (see read_all_channels_()).
+void Microphone::hand_over_frame_(bool background) {
+  this->dsp_background_ = background;
+  this->dsp_elapsed_frames_ = this->frames_since_dsp_;
+  this->frames_since_dsp_ = 0;
   this->dsp_busy_.store(true);
   xTaskNotifyGive(this->dsp_task_);
 }
@@ -292,7 +314,9 @@ void Microphone::direction_task_(void *arg) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     const int64_t t0 = esp_timer_get_time();
-    const DirectionResult result = self->direction_.process(reinterpret_cast<const int16_t *>(self->dsp_buf_.data()));
+    DirectionResult result = self->direction_.process(reinterpret_cast<const int16_t *>(self->dsp_buf_.data()),
+                                                      self->dsp_elapsed_frames_);
+    result.background = self->dsp_background_;
     self->dsp_us_ = static_cast<uint32_t>(esp_timer_get_time() - t0);
     portENTER_CRITICAL(&self->result_lock_);
     self->latest_ = result;
@@ -335,6 +359,9 @@ void Microphone::handle_result_(const DirectionResult &raw) {
     ESP_LOGD(TAG, "Direction %s %3.0f deg, confidence %.2f, %.0f dB over background, SPI %u us, DSP %u us, skipped %u",
              detected ? "valid  " : "invalid", to_compass_deg(result.angle_deg), result.confidence, result.over_floor_db,
              (unsigned) this->read_us_, (unsigned) this->dsp_us_, (unsigned) this->skipped_frames_);
+    const int8_t *level = result.channel_dbfs;
+    ESP_LOGD(TAG, "Microphones 0..7: %d %d %d %d %d %d %d %d dBFS", level[0], level[1], level[2], level[3], level[4],
+             level[5], level[6], level[7]);
   }
 }
 
@@ -365,6 +392,18 @@ void Microphone::publish_direction_(const DirectionResult &result, bool detected
 #endif
 }
 
+void Microphone::set_direction_active(bool active) {
+  if (active && !this->direction_active_) {
+    // Do not start with the direction of the last conversation
+    this->valid_frames_ = 0;
+    this->vec_x_ = this->vec_y_ = 0.0f;
+    this->has_last_beam_ = false;
+  }
+  this->direction_active_ = active;
+}
+
+float Microphone::get_direction_led() const { return this->has_last_beam_ ? this->led_position_(this->last_beam_angle_) : -1.0f; }
+
 void Microphone::set_beam_enabled(bool enabled) {
   if (enabled && !this->beam_enabled_) {
     // Start with the direction of the last sound just before (e.g. the wake word), if there was one
@@ -382,8 +421,6 @@ void Microphone::set_beam_enabled(bool enabled) {
 // (the turn is over) and follows new directions only while tracking. The beam is an overlay on top of
 // whatever the light entity shows (e.g. the voice assistant colours).
 void Microphone::show_beam_(const DirectionResult &result, bool detected) {
-  if (this->beam_light_ == nullptr) return;
-
   const bool qualifies = detected && result.confidence >= this->beam_confidence_ &&
                          result.over_floor_db >= this->beam_level_db_;
   if (qualifies) {
@@ -391,6 +428,7 @@ void Microphone::show_beam_(const DirectionResult &result, bool detected) {
     this->last_beam_ms_ = millis();
     this->has_last_beam_ = true;
   }
+  if (this->beam_light_ == nullptr) return;
   if (!this->beam_enabled_) {
     this->beam_level_ *= 0.92f;
   } else if (qualifies && this->beam_tracking_) {
@@ -418,12 +456,17 @@ void Microphone::show_beam_(const DirectionResult &result, bool detected) {
   }
 }
 
+// Position on the ring (0 .. 18) of a direction in microphone coordinates
+float Microphone::led_position_(float angle_deg) const {
+  float position = angle_deg / (360.0f / NUMBER_OF_LEDS);
+  if (this->led_reverse_) position = -position;
+  position = std::fmod(position + this->led_offset_, static_cast<float>(NUMBER_OF_LEDS));
+  return position < 0.0f ? position + NUMBER_OF_LEDS : position;
+}
+
 // The Everloop LED (0..17) at the beam direction
 int Microphone::beam_led_() const {
-  float position = this->beam_angle_ / (360.0f / NUMBER_OF_LEDS);
-  if (this->led_reverse_) position = -position;
-  position += this->led_offset_;
-  const int led = static_cast<int>(std::floor(position + 0.5f));
+  const int led = static_cast<int>(std::floor(this->led_position_(this->beam_angle_) + 0.5f));
   return ((led % NUMBER_OF_LEDS) + NUMBER_OF_LEDS) % NUMBER_OF_LEDS;
 }
 
@@ -478,8 +521,10 @@ void Microphone::loop() {
       portENTER_CRITICAL(&this->result_lock_);
       result = this->latest_;
       portEXIT_CRITICAL(&this->result_lock_);
-      this->last_result_ms_ = millis();
-      this->handle_result_(result);
+      if (!result.background && this->direction_active_) {
+        this->last_result_ms_ = millis();
+        this->handle_result_(result);
+      }
     } else if (millis() - this->last_result_ms_ > 300) {
       // No frames arrive (microphone stopped): let the detection and the beam run out
       DirectionResult none;

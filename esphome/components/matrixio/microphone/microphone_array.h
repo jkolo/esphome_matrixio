@@ -50,6 +50,18 @@ public:
     this->direction_enabled_ = true;
     this->always_on_ = always_on;
   }
+  // Work only while the direction is needed, e.g. from the wake word until the end of the command (default: always).
+  // Otherwise one microphone is read, and all of them once per second to know the background level.
+  void set_direction_active(bool active);
+  bool is_direction_active() const { return this->direction_active_; }
+  // Position of the detected direction on the Everloop (0 .. 18, LED 0 is at 0.0), -1 if there is none yet. It has to
+  // meet the thresholds of the beam and is held until set_direction_active(true) or the next sound.
+  float get_direction_led() const;
+  // One bit per microphone that is left out of the direction and the beamforming
+  void set_disabled_channels(uint8_t mask) {
+    this->disabled_channels_ = mask;
+    this->direction_.set_disabled_channels(mask);
+  }
   // Reporting: when sound counts as detected, shown on the sensors
   void set_detect_confidence(float confidence) { this->direction_.valid_threshold = confidence; }
   void set_detect_level_db(float db) { this->direction_.min_band_over_floor = std::pow(10.0f, db / 10.0f); }
@@ -101,10 +113,12 @@ private:
   void read_all_channels_();
   void attach_irq_();
   void detach_irq_();
-  void hand_over_frame_();
+  void read_frame_(uint8_t *frame);
+  void hand_over_frame_(bool background);
   void beamform_();
   void apply_gain_();
   void handle_result_(const DirectionResult &result);
+  float led_position_(float angle_deg) const;
   int beam_led_() const;
   void show_beam_(const DirectionResult &result, bool detected);
   void publish_direction_(const DirectionResult &result, bool detected);
@@ -122,12 +136,18 @@ private:
   // Direction of arrival
   bool direction_enabled_{false};
   bool always_on_{false};
+  bool direction_active_{true};
+  uint8_t disabled_channels_{0};
   DirectionEstimator direction_;
   std::vector<uint8_t> mono_;     // one microphone for the consumers, reused every frame
-  std::vector<uint8_t> raw_;      // frame as read from the FPGA (main loop)
-  std::vector<uint8_t> dsp_buf_;  // frame being processed by the DSP task
+  std::vector<uint8_t> raw_;      // frame for the beamformer (main loop), only allocated if it is used
+  std::vector<uint8_t> dsp_buf_;  // frame for the DSP task, belongs to the main loop while dsp_busy_ is false
   TaskHandle_t dsp_task_{nullptr};
   std::atomic<bool> dsp_busy_{false};
+  // Written before the task is notified
+  bool dsp_background_{false};
+  uint32_t dsp_elapsed_frames_{1};
+  uint32_t frames_since_dsp_{0};
   std::atomic<uint32_t> result_seq_{0};
   uint32_t seen_seq_{0};
   uint32_t last_result_ms_{0};

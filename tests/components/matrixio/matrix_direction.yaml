@@ -39,6 +39,7 @@ microphone:
     direction:
       always_on: true
       beamforming: true
+      disabled_channels: [0]
       beam_light: everloop
       angle:
         name: "Sound direction"
