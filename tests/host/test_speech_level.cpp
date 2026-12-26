@@ -81,6 +81,17 @@ static void test_new_background() {
   CHECK(v < 0.15f, "20 s after a louder background: %.2f", v);
 }
 
+// A frame of zeros (glitch of the bus) says nothing about the background
+static void test_empty_frame() {
+  SpeechLevel level;
+  for (int i = 0; i < 60; i++) feed(level, 40);
+  const int16_t zeros[N] = {};
+  level.update(zeros, N);
+  float highest = 0;
+  for (int i = 0; i < 60; i++) highest = std::max(highest, feed(level, 40));
+  CHECK(highest < 0.1f, "after an empty frame noise reaches %.2f", highest);
+}
+
 static void test_dc_offset() {
   SpeechLevel with, without;
   float a = 0, b = 0;
@@ -118,6 +129,7 @@ int main() {
   test_reacts_at_once();
   test_music_in_the_background();
   test_new_background();
+  test_empty_frame();
   test_dc_offset();
   test_playback();
   return report("speech_level");

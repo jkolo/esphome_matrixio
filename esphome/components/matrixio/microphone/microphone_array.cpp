@@ -112,32 +112,15 @@ void Microphone::detach_irq_() {
   this->irq_attached_ = false;
 }
 
-void Microphone::start(){
-    ESP_LOGD(TAG, "Starting Microphone.");
-    if (this->is_failed())
-    {
-       ESP_LOGE(TAG, "Microphone not ready.");
-       return;
-    }
-    if (this->state_ == microphone::STATE_RUNNING)
-        return;  // Already running
-    this->state_ = microphone::STATE_STARTING;
-    xQueueReset(irq_queue);
-    this->attach_irq_();
-  };
-
-void Microphone::stop() {
-  if (this->state_ == microphone::STATE_STOPPED || this->is_failed()) return;
-  if (this->state_ == microphone::STATE_STARTING) {
-      this->state_ = microphone::STATE_STOPPED;
-      if (!this->always_on_) this->detach_irq_();
-      return;
+void Microphone::start() {
+  if (this->is_failed()) {
+    ESP_LOGE(TAG, "Microphone not ready.");
+    return;
   }
+  this->listeners_.add();
+}
 
-  // With always-on direction detection the FPGA keeps being read, only the consumer stops
-  if (!this->always_on_) this->detach_irq_();
-  this->state_ = microphone::STATE_STOPPING;
-};
+void Microphone::stop() { this->listeners_.remove(); }
 
 void Microphone::set_sampling_rate(uint32_t sampling_rate){
   for (int i = 0;; i++) {
@@ -357,15 +340,19 @@ void Microphone::handle_result_(const DirectionResult &raw) {
 
   this->publish_direction_(result, detected);
   this->show_beam_(result, detected);
+}
 
-  if (++this->frame_count_ % 32 == 0) {
-    ESP_LOGD(TAG, "Direction %s %3.0f deg, confidence %.2f, %.0f dB over background, SPI %u us, DSP %u us, skipped %u",
-             detected ? "valid  " : "invalid", to_compass_deg(result.angle_deg), result.confidence, result.over_floor_db,
-             (unsigned) this->read_us_, (unsigned) this->dsp_us_, (unsigned) this->skipped_frames_);
-    const int8_t *level = result.channel_dbfs;
-    ESP_LOGD(TAG, "Microphones 0..7: %d %d %d %d %d %d %d %d dBFS", level[0], level[1], level[2], level[3], level[4],
-             level[5], level[6], level[7]);
-  }
+// About once per second: every background frame, every 32nd frame while the direction is active
+void Microphone::log_result_(const DirectionResult &result) {
+  if (!result.background && ++this->frame_count_ % 32 != 0) return;
+  const int8_t *level = result.channel_dbfs;
+  ESP_LOGD(TAG, "Microphones 0..7: %d %d %d %d %d %d %d %d dBFS", level[0], level[1], level[2], level[3], level[4],
+           level[5], level[6], level[7]);
+  if (result.background) return;
+  ESP_LOGD(TAG, "Direction %s %3.0f deg, confidence %.2f, %.0f dB over background, SPI %u us, DSP %u us, skipped %u",
+           result.valid ? "valid  " : "invalid", to_compass_deg(result.angle_deg), result.confidence,
+           result.over_floor_db, (unsigned) this->read_us_, (unsigned) this->dsp_us_,
+           (unsigned) this->skipped_frames_);
 }
 
 void Microphone::publish_direction_(const DirectionResult &result, bool detected) {
@@ -487,33 +474,28 @@ int Microphone::freeze_beam() {
 }
 
 void Microphone::start_() {
-  this->state_ = microphone::STATE_RUNNING;
+  ESP_LOGD(TAG, "Starting Microphone.");
+  xQueueReset(irq_queue);
+  this->attach_irq_();
   this->high_freq_.start();
+  this->state_ = microphone::STATE_RUNNING;
 }
 
 void Microphone::stop_() {
-  this->state_ = microphone::STATE_STOPPED;
+  // With always-on direction detection the FPGA keeps being read, only the consumers stop
+  if (!this->always_on_) this->detach_irq_();
   this->high_freq_.stop();
+  this->state_ = microphone::STATE_STOPPED;
 }
 
 void Microphone::loop() {
-  switch (this->state_) {
-    case microphone::STATE_STOPPED:
-      if (this->direction_enabled_ && this->always_on_) {
-        this->read_();
-      }
-      break;
-    case microphone::STATE_STARTING:
-      this->start_();
-      break;
-    case microphone::STATE_RUNNING:
-      if (this->has_data_callbacks_() || this->direction_enabled_) {
-        this->read_();
-      }
-      break;
-    case microphone::STATE_STOPPING:
-      this->stop_();
-      break;
+  if (this->is_failed()) return;
+  const bool running = this->state_ == microphone::STATE_RUNNING;
+  if (this->listeners_.any() != running) {
+    running ? this->stop_() : this->start_();
+  } else if (running ? this->has_data_callbacks_() || this->direction_enabled_
+                     : this->direction_enabled_ && this->always_on_) {
+    this->read_();
   }
 
   if (this->direction_enabled_) {
@@ -524,6 +506,7 @@ void Microphone::loop() {
       portENTER_CRITICAL(&this->result_lock_);
       result = this->latest_;
       portEXIT_CRITICAL(&this->result_lock_);
+      this->log_result_(result);
       if (!result.background && this->direction_active_) {
         this->last_result_ms_ = millis();
         this->handle_result_(result);

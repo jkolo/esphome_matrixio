@@ -1,5 +1,5 @@
 # ESPHome MatrixIO
-**Target: ESPHome-2026.9.1**
+**Target: ESPHome-2026.12.1** (older versions do not work, the light and microphone APIs changed)
 
 [![ESPHome-target](https://github.com/gnumpi/esphome_matrixio/actions/workflows/tox-target.yml/badge.svg)](https://github.com/gnumpi/esphome_matrixio/actions/workflows/tox-target.yml)
 [![ESPHome-latest](https://github.com/gnumpi/esphome_matrixio/actions/workflows/tox-latest.yml/badge.svg)](https://github.com/gnumpi/esphome_matrixio/actions/workflows/tox-latest.yml)
@@ -102,6 +102,11 @@ light:
 microphone:
   - platform: matrixio
     id: matrixio_mic
+    # Microphone of the audio stream: 0 (centre, default) .. 7, if one of them is broken
+    channel: 0
+    # Direction of the speaker, optional, about 23 kB of RAM
+    # direction:
+    #   disabled_channels: [0]  # leave broken microphones out
 
 speaker:
   - platform: matrixio
@@ -110,9 +115,14 @@ speaker:
     audio_out: headphone
     # 0..100, in percent, default: 80
     volume: 90
+    # Queue in blocks of about 1 kB, 4..64, default: 32. 16 saves 16 kB of RAM
+    buffer_count: 32
 
 
 ```
+
+For animations that follow the speech there are `get_speech_level()` and `get_direction_led()` of the microphone and
+`get_playback_level()` of the speaker. `set_direction_active(false)` pauses the direction while nobody speaks.
 
 `ota` needs a platform in current ESPHome (`ota: - platform: esphome`).
 

@@ -23,6 +23,8 @@ class SpeechLevel {
     }
     const float mean = static_cast<float>(sum) / count;
     const float power = std::max(0.0f, static_cast<float>(squares) / count - mean * mean);
+    // An empty frame is a glitch of the bus, it says nothing about the background
+    if (power < 1e-3f) return level_ -= level_ * RELEASE;
     const float db = 10.0f * std::log10(power + 1.0f);
 
     // The background drops at once (pauses between syllables) and rises slowly, the loudest level the other way round

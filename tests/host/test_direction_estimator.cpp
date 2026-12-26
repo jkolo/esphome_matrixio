@@ -126,6 +126,19 @@ static void test_pause_forgets_direction() {
   CHECK(angle_error(result.angle_deg, 180.0f) <= 15.0f, "first frame after a pause: %.0f deg", result.angle_deg);
 }
 
+// A frame of zeros (glitch of the bus) must not become the background
+static void test_empty_frame() {
+  Scene scene(0.0f, Channel0::SILENT);
+  DirectionEstimator estimator;
+  estimator.set_disabled_channels(1);
+  estimator.setup(POSITIONS, 16000.0f);
+  const std::vector<int16_t> zeros(8 * N, 0);
+  estimator.process(zeros.data(), 1);
+  DirectionResult r;
+  for (int i = 0; i < 10; i++) r = estimator.process(scene.frame(false), 1);
+  CHECK(r.over_floor_db < 6.0f, "noise is %.0f dB over an empty frame", r.over_floor_db);
+}
+
 static void test_channel_levels() {
   Scene scene(0.0f, Channel0::SILENT);
   DirectionEstimator estimator;
@@ -152,6 +165,7 @@ int main() {
   test_directions(Channel0::NOISY, 1, "channel 0 noisy");
   test_sparse_background();
   test_pause_forgets_direction();
+  test_empty_frame();
   test_channel_levels();
   test_memory();
   return report("direction_estimator");

@@ -14,6 +14,7 @@
 #include "../matrixio.h"
 #include "../wishbone.h"
 #include "../light/everloop.h"
+#include "../listeners.h"
 #include "../speech_level.h"
 #include "direction_estimator.h"
 
@@ -38,6 +39,7 @@ public:
   void dump_config() override;
   void write_config();
 
+  // Any task may call these, loop() does the work. The microphone runs until every start() is matched by a stop().
   void start() override;
   void stop() override;
   void loop() override;
@@ -123,6 +125,7 @@ private:
   void apply_gain_();
   void publish_mono_();
   void handle_result_(const DirectionResult &result);
+  void log_result_(const DirectionResult &result);
   float led_position_(float angle_deg) const;
   int beam_led_() const;
   void show_beam_(const DirectionResult &result, bool detected);
@@ -135,6 +138,7 @@ private:
   uint16_t gain_;
   uint16_t pdm_decimation_;
   HighFrequencyLoopRequester high_freq_;
+  Listeners listeners_;
   bool irq_attached_{false};
   uint8_t channel_{0};
   SpeechLevel speech_level_;

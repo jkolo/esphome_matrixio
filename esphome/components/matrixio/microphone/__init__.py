@@ -1,3 +1,5 @@
+import logging
+
 import esphome.config_validation as cv
 import esphome.codegen as cg
 from esphome.const import (
@@ -14,6 +16,8 @@ from .. import matrixio_ns, wb_device, wb_device_schema, register_wb_device  # n
 DEPENDENCIES = ["matrixio"]
 AUTO_LOAD = ["sensor", "binary_sensor"]
 CODEOWNERS = ["@gnumpi"]
+
+_LOGGER = logging.getLogger(__name__)
 
 mics = matrixio_ns.class_("Microphone", microphone.Microphone, wb_device, cg.Component)
 
@@ -127,6 +131,11 @@ async def to_code(config):
     cg.add(var.set_channel(config[CONF_CHANNEL]))
     if CONF_DIRECTION in config:
         direction = config[CONF_DIRECTION]
+        if config[CONF_CHANNEL] in direction[CONF_DISABLED_CHANNELS]:
+            _LOGGER.warning(
+                "Microphone %d is disabled for the direction, but the audio stream still uses it, see 'channel'",
+                config[CONF_CHANNEL],
+            )
         cg.add(var.enable_direction(direction[CONF_ALWAYS_ON]))
         cg.add(var.set_detect_confidence(direction[CONF_DETECT_CONFIDENCE]))
         cg.add(var.set_detect_level_db(direction[CONF_DETECT_LEVEL_DB]))

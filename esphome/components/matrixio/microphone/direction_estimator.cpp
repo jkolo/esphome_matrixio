@@ -157,6 +157,9 @@ DirectionResult DirectionEstimator::process(const int16_t *samples, uint32_t ela
   // Noise floor per bin: follows minima immediately and creeps up slowly (about 6 % per second)
   const float rise = std::pow(1.002f, static_cast<float>(elapsed_frames));
   float weight_sum = 0.0f, band_energy = 0.0f;
+  for (int b = 0; b < BINS; b++) band_energy += energy[b];
+  // An empty frame is a glitch of the bus and must not become the background
+  if (band_energy < 1.0f) return result;
   for (int b = 0; b < BINS; b++) {
     if (!noise_ready_ || energy[b] < noise_[b])
       noise_[b] = energy[b];
@@ -165,7 +168,6 @@ DirectionResult DirectionEstimator::process(const int16_t *samples, uint32_t ela
     const float snr = energy[b] / (noise_[b] + 1e-6f);
     weight_[b] = std::min(1.0f, std::max(0.0f, (snr - 3.0f) / 5.0f));
     weight_sum += weight_[b];
-    band_energy += energy[b];
   }
   if (!noise_ready_ || band_energy < band_floor_)
     band_floor_ = band_energy;
