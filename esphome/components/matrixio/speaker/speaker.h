@@ -11,6 +11,7 @@
 
 #include "../matrixio.h"
 #include "../speech_level.h"
+#include "../word_memory.h"
 #include "../wishbone.h"
 
 namespace esphome {
@@ -26,8 +27,8 @@ struct TaskEvent {
 };
 
 struct DataEvent {
-  size_t len;
-  uint8_t data[BUFFER_SIZE];  // always 16 bit stereo, as expected by the FPGA
+  uint16_t slot;  // in chunks_, BUFFER_SIZE bytes each
+  uint16_t len;
 };
 
 static const char *const TAG = "matrixio_speaker";
@@ -97,6 +98,12 @@ class Speaker : public speaker::Speaker, public matrixio::WishboneDevice, public
   std::atomic<uint16_t> fifo_fill_{0};
   PlaybackLevel playback_level_;
   uint8_t buffer_count_{32};
+
+  // Audio of the queue entries, always 16 bit stereo as expected by the FPGA. Slots are used in turn. There are two
+  // more than queue entries: one for the chunk the player task is copying and one for the chunk play() is writing.
+  // play() must not be called from two tasks at the same time.
+  WordMemory chunks_;
+  uint16_t next_slot_{0};
 
   // Diagnostics of one playback, logged when the speaker stops (see watch_())
   std::atomic<uint32_t> diag_frames_{0};         // frames accepted by play()

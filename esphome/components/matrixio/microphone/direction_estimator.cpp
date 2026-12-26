@@ -54,6 +54,7 @@ static constexpr FftTables TABLES = make_tables();
 
 void DirectionEstimator::setup(const float positions[][2], float sample_rate) {
   const int n = FRAME;
+  channel_.resize(n);
   re_.resize(n);
   im_.resize(n);
 
@@ -112,15 +113,17 @@ void DirectionEstimator::fft_() {
   }
 }
 
-DirectionResult DirectionEstimator::process(const int16_t *samples, uint32_t elapsed_frames) {
+DirectionResult DirectionEstimator::process(const WordMemory &samples, uint32_t elapsed_frames) {
   const int n = FRAME;
+  const size_t channel_bytes = n * sizeof(int16_t);
   float energy[BINS] = {};
   DirectionResult result;
 
   int active[CHANNELS], active_count = 0;
   for (int c = 0; c < CHANNELS; c++) {
     float power = 0.0f;
-    for (int i = 0; i < n; i++) power += static_cast<float>(samples[c * n + i]) * samples[c * n + i];
+    samples.read(c * channel_bytes, channel_.data(), channel_bytes);
+    for (int i = 0; i < n; i++) power += static_cast<float>(channel_[i]) * channel_[i];
     result.channel_dbfs[c] =
         static_cast<int8_t>(std::lround(10.0f * std::log10(power / n / (32768.0f * 32768.0f) + 1e-10f)));
     if ((disabled_channels_ & (1 << c)) == 0) active[active_count++] = c;
@@ -132,9 +135,13 @@ DirectionResult DirectionEstimator::process(const int16_t *samples, uint32_t ela
   for (int first = 0; first < active_count; first += 2) {
     const bool has_second = first + 1 < active_count;
     const int ca = active[first], cb = has_second ? active[first + 1] : 0;
-    for (int i = 0; i < n; i++) {
-      re_[i] = samples[ca * n + i] * TABLES.window[i];
-      im_[i] = has_second ? samples[cb * n + i] * TABLES.window[i] : 0.0f;
+    samples.read(ca * channel_bytes, channel_.data(), channel_bytes);
+    for (int i = 0; i < n; i++) re_[i] = channel_[i] * TABLES.window[i];
+    if (has_second) {
+      samples.read(cb * channel_bytes, channel_.data(), channel_bytes);
+      for (int i = 0; i < n; i++) im_[i] = channel_[i] * TABLES.window[i];
+    } else {
+      std::fill(im_.begin(), im_.end(), 0.0f);
     }
     this->fft_();
     for (int k = BIN_LO; k <= BIN_HI; k++) {

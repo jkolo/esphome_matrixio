@@ -66,7 +66,11 @@ void Microphone::setup() {
   gpio_install_isr_service(0);
 
   if (this->direction_enabled_) {
-    this->dsp_buf_.resize(MICROPHONE_BUFFER_SIZE * sizeof(int16_t));
+    if (!this->dsp_frame_.allocate(MICROPHONE_BUFFER_SIZE * sizeof(int16_t))) {
+      ESP_LOGE(TAG, "Not enough memory for the direction of arrival");
+      this->mark_failed();
+      return;
+    }
     this->direction_.setup(MIC_POSITIONS, 16000.0f);
     // Below the speaker task (priority 2), so playback never waits for the direction estimate
     xTaskCreate(Microphone::direction_task_, "mic_doa", 4096, this, 1, &this->dsp_task_);
@@ -213,11 +217,17 @@ void Microphone::read_all_channels_() {
   if (this->beamforming_) {
     this->raw_.resize(MICROPHONE_BUFFER_SIZE * sizeof(int16_t));
     this->read_frame_(this->raw_.data());
-    if (estimate) memcpy(this->dsp_buf_.data(), this->raw_.data(), this->raw_.size());
+    if (estimate) this->dsp_frame_.write(0, this->raw_.data(), this->raw_.size());
     this->beamform_();
   } else if (estimate) {
-    this->read_frame_(this->dsp_buf_.data());
-    memcpy(this->mono_.data(), this->dsp_buf_.data() + this->channel_ * this->mono_.size(), this->mono_.size());
+    // One channel after another through the mono buffer, the DSP frame cannot be a target of the SPI driver
+    const int64_t t0 = esp_timer_get_time();
+    for (int c = 0; c < DirectionEstimator::CHANNELS; c++) {
+      this->wb_read_at(c * NUMBER_OF_SAMPLES, this->mono_.data(), this->mono_.size());
+      this->dsp_frame_.write(c * this->mono_.size(), this->mono_.data(), this->mono_.size());
+    }
+    this->read_us_ = static_cast<uint32_t>(esp_timer_get_time() - t0);
+    this->dsp_frame_.read(this->channel_ * this->mono_.size(), this->mono_.data(), this->mono_.size());
   } else if (this->has_data_callbacks_()) {
     this->wb_read_at(this->channel_ * NUMBER_OF_SAMPLES, this->mono_.data(), this->mono_.size());
   }
@@ -300,8 +310,7 @@ void Microphone::direction_task_(void *arg) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     const int64_t t0 = esp_timer_get_time();
-    DirectionResult result = self->direction_.process(reinterpret_cast<const int16_t *>(self->dsp_buf_.data()),
-                                                      self->dsp_elapsed_frames_);
+    DirectionResult result = self->direction_.process(self->dsp_frame_, self->dsp_elapsed_frames_);
     result.background = self->dsp_background_;
     self->dsp_us_ = static_cast<uint32_t>(esp_timer_get_time() - t0);
     portENTER_CRITICAL(&self->result_lock_);

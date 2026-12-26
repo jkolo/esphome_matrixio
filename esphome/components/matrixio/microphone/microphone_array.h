@@ -16,6 +16,7 @@
 #include "../light/everloop.h"
 #include "../listeners.h"
 #include "../speech_level.h"
+#include "../word_memory.h"
 #include "direction_estimator.h"
 
 #include <atomic>
@@ -151,7 +152,7 @@ private:
   DirectionEstimator direction_;
   std::vector<uint8_t> mono_;     // one microphone for the consumers, reused every frame
   std::vector<uint8_t> raw_;      // frame for the beamformer (main loop), only allocated if it is used
-  std::vector<uint8_t> dsp_buf_;  // frame for the DSP task, belongs to the main loop while dsp_busy_ is false
+  WordMemory dsp_frame_;          // frame for the DSP task, belongs to the main loop while dsp_busy_ is false
   TaskHandle_t dsp_task_{nullptr};
   std::atomic<bool> dsp_busy_{false};
   // Written before the task is notified

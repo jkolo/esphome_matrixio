@@ -58,7 +58,7 @@ public:
   void set_wishbone_bus(WishboneBus* wb ){ this->wb_ = wb; }
 
 protected:
-  void wb_write(uint8_t* data, int length){this->wb_->write( this->wb_base_address_, data, length );}
+  void wb_write(const uint8_t* data, int length){this->wb_->write( this->wb_base_address_, data, length );}
   void wb_read(uint8_t* data, int length){this->wb_->read( this->wb_base_address_, data, length );}
   // offset in 16 bit words from the device base address
   void wb_read_at(uint16_t offset, uint8_t* data, int length){this->wb_->read( this->wb_base_address_ + offset, data, length );}

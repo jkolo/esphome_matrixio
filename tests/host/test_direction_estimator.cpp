@@ -10,6 +10,15 @@
 
 using namespace esphome::matrixio;
 
+// The estimator reads its frame from memory that only allows whole words
+static const WordMemory &words(const int16_t *frame) {
+  static const size_t BYTES = DirectionEstimator::CHANNELS * DirectionEstimator::FRAME * sizeof(int16_t);
+  static WordMemory memory;
+  if (!memory.ready()) memory.allocate(BYTES);
+  memory.write(0, frame, BYTES);
+  return memory;
+}
+
 static size_t allocated = 0;
 void *operator new(size_t size) {
   allocated += size;
@@ -78,9 +87,9 @@ static void test_directions(Channel0 channel0, uint8_t disabled, const char *nam
     estimator.set_disabled_channels(disabled);
     estimator.setup(POSITIONS, 16000.0f);
     DirectionResult result;
-    for (int i = 0; i < 30; i++) result = estimator.process(scene.frame(false));
+    for (int i = 0; i < 30; i++) result = estimator.process(words(scene.frame(false)));
     CHECK(!result.valid, "%s: noise alone gives a direction", name);
-    for (int i = 0; i < 12; i++) result = estimator.process(scene.frame(true));
+    for (int i = 0; i < 12; i++) result = estimator.process(words(scene.frame(true)));
     CHECK(result.valid && result.confidence > 0.75f, "%s %.0f deg: confidence %.2f", name, angle, result.confidence);
     CHECK(angle_error(result.angle_deg, angle) <= 15.0f, "%s %.0f deg: got %.0f", name, angle, result.angle_deg);
   }
@@ -93,9 +102,9 @@ static void test_sparse_background() {
   DirectionEstimator estimator;
   estimator.set_disabled_channels(1);
   estimator.setup(POSITIONS, 16000.0f);
-  for (int i = 0; i < 5; i++) estimator.process(scene.frame(false), 31);
+  for (int i = 0; i < 5; i++) estimator.process(words(scene.frame(false)), 31);
   DirectionResult result;
-  for (int i = 0; i < 6; i++) result = estimator.process(scene.frame(true));
+  for (int i = 0; i < 6; i++) result = estimator.process(words(scene.frame(true)));
   CHECK(result.valid && angle_error(result.angle_deg, 100.0f) <= 15.0f, "after sparse frames: valid %d, %.0f deg",
         result.valid, result.angle_deg);
 
@@ -103,12 +112,12 @@ static void test_sparse_background() {
   DirectionEstimator every, sparse;
   for (DirectionEstimator *e : {&every, &sparse}) {
     e->setup(POSITIONS, 16000.0f);
-    e->process(loud.frame(false));
+    e->process(words(loud.frame(false)));
   }
-  for (int i = 0; i < 310; i++) every.process(loud.frame(true));
-  for (int i = 0; i < 10; i++) sparse.process(loud.frame(true), 31);
+  for (int i = 0; i < 310; i++) every.process(words(loud.frame(true)));
+  for (int i = 0; i < 10; i++) sparse.process(words(loud.frame(true)), 31);
   const int16_t *last = loud.frame(true);  // compare the backgrounds with the same frame
-  const DirectionResult a = every.process(last), b = sparse.process(last);
+  const DirectionResult a = every.process(words(last)), b = sparse.process(words(last));
   CHECK(std::fabs(a.over_floor_db - b.over_floor_db) < 1.5f, "background after 10 s: %.1f dB and %.1f dB",
         a.over_floor_db, b.over_floor_db);
 }
@@ -119,10 +128,10 @@ static void test_pause_forgets_direction() {
   DirectionEstimator estimator;
   estimator.set_disabled_channels(1);
   estimator.setup(POSITIONS, 16000.0f);
-  for (int i = 0; i < 10; i++) estimator.process(first.frame(false));
-  for (int i = 0; i < 30; i++) estimator.process(first.frame(true));
-  estimator.process(second.frame(false), 31);
-  DirectionResult result = estimator.process(second.frame(true));
+  for (int i = 0; i < 10; i++) estimator.process(words(first.frame(false)));
+  for (int i = 0; i < 30; i++) estimator.process(words(first.frame(true)));
+  estimator.process(words(second.frame(false)), 31);
+  DirectionResult result = estimator.process(words(second.frame(true)));
   CHECK(angle_error(result.angle_deg, 180.0f) <= 15.0f, "first frame after a pause: %.0f deg", result.angle_deg);
 }
 
@@ -133,9 +142,9 @@ static void test_empty_frame() {
   estimator.set_disabled_channels(1);
   estimator.setup(POSITIONS, 16000.0f);
   const std::vector<int16_t> zeros(8 * N, 0);
-  estimator.process(zeros.data(), 1);
+  estimator.process(words(zeros.data()), 1);
   DirectionResult r;
-  for (int i = 0; i < 10; i++) r = estimator.process(scene.frame(false), 1);
+  for (int i = 0; i < 10; i++) r = estimator.process(words(scene.frame(false)), 1);
   CHECK(r.over_floor_db < 6.0f, "noise is %.0f dB over an empty frame", r.over_floor_db);
 }
 
@@ -143,7 +152,7 @@ static void test_channel_levels() {
   Scene scene(0.0f, Channel0::SILENT);
   DirectionEstimator estimator;
   estimator.setup(POSITIONS, 16000.0f);
-  const DirectionResult result = estimator.process(scene.frame(false));
+  const DirectionResult result = estimator.process(words(scene.frame(false)));
   CHECK(result.channel_dbfs[0] <= -90, "silent channel: %d dBFS", result.channel_dbfs[0]);
   // RMS 316 of 32768 is -40 dBFS
   for (int c = 1; c < 8; c++)

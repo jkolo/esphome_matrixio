@@ -28,7 +28,8 @@ void Speaker::setup() {
   ESP_LOGCONFIG(TAG, "Setting up MatrixIO Speaker...");
   this->buffer_queue_ = xQueueCreate(this->buffer_count_, sizeof(DataEvent));
   this->event_queue_ = xQueueCreate(EVENT_COUNT, sizeof(TaskEvent));
-  if (this->buffer_queue_ == nullptr || this->event_queue_ == nullptr) {
+  if (this->buffer_queue_ == nullptr || this->event_queue_ == nullptr ||
+      !this->chunks_.allocate((this->buffer_count_ + 2) * BUFFER_SIZE)) {
     ESP_LOGE(TAG, "Not enough memory for the audio queue");
     this->mark_failed();
     return;
@@ -47,7 +48,7 @@ void Speaker::setup() {
   this->write_volume_();
   // The FPGA DAC output is high-impedance while its FIFO is empty (dac_fsm.v, S_IDLE). Starting to drive it again
   // after a long pause causes a click, so keep it fed with silence whenever the player task is not running.
-  xTaskCreate(Speaker::keepalive_task, "speaker_keepalive", 4096, (void *) this, 1, nullptr);
+  xTaskCreate(Speaker::keepalive_task, "speaker_keepalive", 2560, (void *) this, 1, nullptr);
 }
 
 void Speaker::dump_config() {
@@ -178,6 +179,7 @@ void Speaker::player_task(void *params) {
 
     const uint32_t rate = this_speaker->pcm_sampling_frequency_;
     DataEvent data_event;
+    int16_t samples[BUFFER_SIZE / sizeof(int16_t)];
     uint32_t idle_ms = 0;
     bool received_audio = false;
     bool draining = false;
@@ -225,11 +227,11 @@ void Speaker::player_task(void *params) {
         dry_ms = 0;
       }
 
-      const int16_t *samples = reinterpret_cast<const int16_t *>(data_event.data);
+      this_speaker->chunks_.read(data_event.slot * BUFFER_SIZE, samples, data_event.len);
       int peak = 0;
       for (size_t i = 0; i < data_event.len / sizeof(int16_t); i++)
         peak = std::max(peak, std::abs(static_cast<int>(samples[i])));
-      this_speaker->wb_write(data_event.data, data_event.len);
+      this_speaker->wb_write(reinterpret_cast<uint8_t *>(samples), data_event.len);
 
       // Tell the audio pipeline how much was played, accounting for the audio still queued in the FPGA.
       uint32_t frames = data_event.len / (2 * sizeof(int16_t));
@@ -251,7 +253,7 @@ void Speaker::player_task(void *params) {
 
 void Speaker::keepalive_task(void *params) {
   Speaker *this_speaker = (Speaker *) params;
-  uint8_t silence[BUFFER_SIZE] = {};
+  static const uint8_t silence[BUFFER_SIZE] = {};  // in flash
   while (true) {
     if (!this_speaker->player_active_ && this_speaker->get_fpga_fifo_fill_() < KEEPALIVE_MIN_FILL_WORDS) {
       this_speaker->wb_write(silence, sizeof(silence));
@@ -278,13 +280,14 @@ size_t Speaker::play(const uint8_t *data, size_t length, TickType_t ticks_to_wai
 
   size_t consumed = 0;
   DataEvent event;
+  int16_t chunk[BUFFER_SIZE / sizeof(int16_t)];
   while (consumed < length) {
     size_t to_copy = std::min(length - consumed, chunk_in);
     int chunk_peak = 0;
     uint32_t chunk_frames;
     if (mono) {
       const int16_t *src = reinterpret_cast<const int16_t *>(data + consumed);
-      int16_t *dst = reinterpret_cast<int16_t *>(event.data);
+      int16_t *dst = chunk;
       for (size_t i = 0; i < to_copy / sizeof(int16_t); i++) {
         *dst++ = src[i];
         *dst++ = src[i];
@@ -293,17 +296,19 @@ size_t Speaker::play(const uint8_t *data, size_t length, TickType_t ticks_to_wai
       event.len = to_copy * 2;
       chunk_frames = to_copy / sizeof(int16_t);
     } else {
-      memcpy(event.data, data + consumed, to_copy);
+      memcpy(chunk, data + consumed, to_copy);
       event.len = to_copy;
-      const int16_t *src = reinterpret_cast<const int16_t *>(event.data);
       for (size_t i = 0; i < to_copy / sizeof(int16_t); i++)
-        chunk_peak = std::max(chunk_peak, std::abs(static_cast<int>(src[i])));
+        chunk_peak = std::max(chunk_peak, std::abs(static_cast<int>(chunk[i])));
       chunk_frames = to_copy / (2 * sizeof(int16_t));
     }
+    event.slot = this->next_slot_;
+    this->chunks_.write(event.slot * BUFFER_SIZE, chunk, event.len);
     if (xQueueSend(this->buffer_queue_, &event, ticks_to_wait) != pdTRUE) {
       this->diag_partial_++;
       break;  // Queue full, the caller retries with the remaining data
     }
+    this->next_slot_ = (this->next_slot_ + 1) % (this->buffer_count_ + 2);
     consumed += to_copy;
     this->diag_frames_ += chunk_frames;
     if (chunk_peak > DIAG_ACTIVE_PEAK)

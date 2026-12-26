@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "../word_memory.h"
+
 namespace esphome {
 namespace matrixio {
 
@@ -24,7 +26,7 @@ struct DirectionResult {
  * alias (about 300 Hz to 2 kHz for the 77 mm MATRIX Voice ring). Only bins that clearly stand out of a
  * slowly tracked noise floor take part, so noise does not produce a direction.
  *
- * Needs about 10 kB of RAM, the constant tables are in flash.
+ * Needs about 12 kB of RAM, the constant tables are in flash.
  */
 class DirectionEstimator {
  public:
@@ -38,10 +40,11 @@ class DirectionEstimator {
   // Channels to ignore, one bit each, e.g. a broken microphone (it would lower the confidence or hide the direction)
   void set_disabled_channels(uint8_t mask) { this->disabled_channels_ = mask; }
 
-  // positions: metres (x, y) per channel; samples are blocks of FRAME samples per channel
+  // positions: metres (x, y) per channel
   void setup(const float positions[][2], float sample_rate);
+  // samples: blocks of FRAME samples per channel, one after another
   // elapsed_frames: frames since the previous call, more than 1 if frames were left out
-  DirectionResult process(const int16_t *samples, uint32_t elapsed_frames = 1);
+  DirectionResult process(const WordMemory &samples, uint32_t elapsed_frames = 1);
 
   float valid_threshold{0.62f};
   float min_band_over_floor{8.0f};  // band energy must exceed the tracked floor by this factor (about 9 dB)
@@ -53,7 +56,8 @@ class DirectionEstimator {
   static const int STORED_ANGLES = ANGLES / 2;
 
   uint8_t disabled_channels_{0};
-  std::vector<float> re_, im_;  // FFT work buffer
+  std::vector<int16_t> channel_;  // samples of one channel
+  std::vector<float> re_, im_;    // FFT work buffer
 
   std::vector<float> spec_re_, spec_im_;  // [channel][bin], phase normalised
   std::vector<float> start_re_, start_im_, step_re_, step_im_;  // steering [stored angle][channel]
