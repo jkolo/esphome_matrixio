@@ -46,6 +46,7 @@ speaker:
     volume: 90
     # 16 ms and 1 kB each, default: 32
     buffer_count: 16
+    mute_when_idle: true
 
 wifi:
   ssid: SSID

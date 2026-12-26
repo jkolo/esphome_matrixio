@@ -96,6 +96,9 @@ void Speaker::start_() {
   // the speaker stops.
   this->state_ = speaker::STATE_RUNNING;
   this->player_active_ = true;
+  // The FIFO still holds silence from keepalive_task(), so the amplifier is awake before the first sound
+  if (this->mute_when_idle_)
+    this->write_mute_();
   xTaskNotifyGive(this->player_task_handle_);
 }
 
@@ -144,6 +147,8 @@ void Speaker::watch_() {
         this->state_ = speaker::STATE_STOPPED;
         xQueueReset(this->buffer_queue_);
         this->fifo_fill_ = 0;
+        if (this->mute_when_idle_)
+          this->write_mute_();
         ESP_LOGD(TAG, "Stopped MatrixIO Audio Speaker");
         break;
       }
@@ -354,7 +359,8 @@ void Speaker::write_output_() { this->conf_write(11, this->output_); }
 
 void Speaker::write_mute_() {
   // The lowest volume of the amplifier (DC volume pin) is still audible, so 0 % uses its mute pin.
-  bool mute = this->mute_state_ || this->volume_ <= 0.0f;
+  const bool idle = this->mute_when_idle_ && !this->player_active_;
+  bool mute = this->mute_state_ || this->volume_ <= 0.0f || idle;
   this->conf_write(10, mute ? kMute : kUnMute);
 }
 

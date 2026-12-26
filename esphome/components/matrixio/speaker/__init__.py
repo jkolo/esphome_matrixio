@@ -14,6 +14,7 @@ CONF_AUDIO_OUT = "audio_out"
 CONF_VOLUME = "volume"
 CONF_BUFFER_COUNT = "buffer_count"
 CONF_IDLE_TIMEOUT = "idle_timeout"
+CONF_MUTE_WHEN_IDLE = "mute_when_idle"
 
 # sample rates supported by the FPGA, see PCM_SAMPLING_FREQUENCIES in matrixio.h
 PCM_SAMPLE_RATES = (8000, 16000, 32000, 44100, 48000)
@@ -37,6 +38,8 @@ CONFIG_SCHEMA = speaker.SPEAKER_SCHEMA.extend(
                 max=cv.TimePeriod(seconds=10),
             ),
         ),
+        # Mutes the amplifier between playbacks, its own noise is audible with sensitive speakers
+        cv.Optional(CONF_MUTE_WHEN_IDLE, default=False): cv.boolean,
         # Fixes the sample rate of the audio the speaker accepts. Required if the speaker is the
         # output of a `mixer` speaker, otherwise the rate follows the audio stream.
         cv.Optional(CONF_BITS_PER_SAMPLE, default=16): cv.one_of(16, int=True),
@@ -68,6 +71,7 @@ async def to_code(config):
     cg.add(var.set_initial_volume(config[CONF_VOLUME]))
     cg.add(var.set_buffer_count(config[CONF_BUFFER_COUNT]))
     cg.add(var.set_idle_timeout(config[CONF_IDLE_TIMEOUT].total_milliseconds))
+    cg.add(var.set_mute_when_idle(config[CONF_MUTE_WHEN_IDLE]))
     await cg.register_component(var, config)
     await register_wb_device(var, config)
     await speaker.register_speaker(var, config)

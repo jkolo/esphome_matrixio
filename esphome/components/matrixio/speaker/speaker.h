@@ -68,6 +68,9 @@ class Speaker : public speaker::Speaker, public matrixio::WishboneDevice, public
   /// Number of chunks (1 kB each) between play() and the FPGA. Must be set before setup().
   void set_buffer_count(uint8_t count) { this->buffer_count_ = count; }
 
+  /// Mutes the amplifier between playbacks. Must be set before setup().
+  void set_mute_when_idle(bool mute) { this->mute_when_idle_ = mute; }
+
   bool set_pcm_sampling_frequency(uint32_t sampling_frequency);
   uint32_t read_pcm_sampling_frequency();
 
@@ -98,6 +101,7 @@ class Speaker : public speaker::Speaker, public matrixio::WishboneDevice, public
   std::atomic<uint16_t> fifo_fill_{0};
   PlaybackLevel playback_level_;
   uint8_t buffer_count_{32};
+  bool mute_when_idle_{false};
 
   // Audio of the queue entries, always 16 bit stereo as expected by the FPGA. Slots are used in turn. There are two
   // more than queue entries: one for the chunk the player task is copying and one for the chunk play() is writing.

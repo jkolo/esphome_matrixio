@@ -116,6 +116,7 @@ speaker:
     # 0..100, in percent, default: 80
     volume: 90
     # Queue in blocks of about 1 kB, 4..64, default: 32. 16 saves 16 kB of RAM
+    mute_when_idle: false    # true: mute the amplifier between playbacks if its noise is audible
     buffer_count: 32
 
 
